@@ -335,6 +335,8 @@ pub(crate) struct Rwl {
     arrange_fs:       Vec<usize>,
     #[cfg(feature = "scratchpad")]
     arrange_scratch:  Vec<usize>,
+    /// Reusable buffer for floating transient (dialog) windows in `arrange()`.
+    arrange_dialog:   Vec<usize>,
 
     /// Timestamp of when the render gate first became active for the current
     /// layout transition.  Reset to `None` when the gate clears.  Used to
@@ -625,6 +627,7 @@ impl Rwl {
             arrange_fs:       Vec::new(),
             #[cfg(feature = "scratchpad")]
             arrange_scratch:  Vec::new(),
+            arrange_dialog:   Vec::new(),
             layout_gate_since: None,
             #[cfg(feature = "tag-transition")]
             pending_tag_transition: None,
@@ -1408,6 +1411,7 @@ impl Rwl {
         let mut fs_windows   = std::mem::take(&mut self.arrange_fs);
         #[cfg(feature = "scratchpad")]
         let mut scratch_windows = std::mem::take(&mut self.arrange_scratch);
+        let mut dialog_windows  = std::mem::take(&mut self.arrange_dialog);
         for (idx, w) in self.windows.iter().enumerate() {
             // A terminal hidden behind the child that swallowed it: keep it out of
             // the layout and unmapped from the space until the child closes.
@@ -1432,6 +1436,12 @@ impl Rwl {
                         scratch_windows.push(idx);
                     }
                     let _ = scratch_key; // suppress unused warning when scratchpad is off
+                    // Floating dialogs (windows with a parent) are re-mapped
+                    // after fullscreen windows, like scratchpads, so they never
+                    // fall behind their parent when it takes focus.
+                    if scratch_key == '\0' && crate::window::window_is_transient(w) {
+                        dialog_windows.push(idx);
+                    }
                     floating.push(idx);
                 } else if rules_done {
                     // Exclude windows whose rules haven't been applied yet: their
@@ -1646,9 +1656,9 @@ impl Rwl {
                 .or_else(|| with_state(w, |s| s.saved_loc).flatten())
                 .unwrap_or(default_loc);
             #[cfg(feature = "scratchpad")]
-            let skip_map = scratch_windows.contains(&idx);
+            let skip_map = scratch_windows.contains(&idx) || dialog_windows.contains(&idx);
             #[cfg(not(feature = "scratchpad"))]
-            let skip_map = false;
+            let skip_map = dialog_windows.contains(&idx);
             if !skip_map {
                 self.space.map_element(w.clone(), loc, false);
             }
@@ -1756,6 +1766,24 @@ impl Rwl {
             }
         }
 
+        // Re-map visible dialogs after fullscreen windows (and before
+        // scratchpads) so a dialog always sits above its parent — even when
+        // focus-follows-mouse moves focus to the parent, or the parent is
+        // fullscreen.  The floating loop skipped map_element for these.
+        //
+        // Iterate oldest-first: new windows are inserted at index 0, and a
+        // child dialog is always newer than its parent, so mapping in reverse
+        // index order keeps nested dialogs (dialog opened from a dialog, e.g.
+        // calibre's cover picker inside Edit metadata) above their parent.
+        for &idx in dialog_windows.iter().rev() {
+            let w = &self.windows[idx];
+            let loc = self.space.element_geometry(w)
+                .map(|g| g.loc)
+                .or_else(|| with_state(w, |s| s.saved_loc).flatten())
+                .unwrap_or(default_loc);
+            self.space.map_element(w.clone(), loc, false);
+        }
+
         // Re-map visible scratchpad windows after fullscreen windows so they
         // appear on top (smithay Space: equal z_index, last-mapped wins).
         // The floating loop above skipped map_element for these windows, so
@@ -1778,6 +1806,8 @@ impl Rwl {
         fs_windows.clear();
         #[cfg(feature = "scratchpad")]
         scratch_windows.clear();
+        dialog_windows.clear();
+        self.arrange_dialog = dialog_windows;
         self.arrange_hidden   = hidden;
         self.arrange_tiled    = tiled;
         self.arrange_floating = floating;

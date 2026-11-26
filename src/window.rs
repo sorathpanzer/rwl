@@ -280,6 +280,21 @@ pub(crate) fn window_is_floating(window: &Window) -> bool {
     with_state(window, |s| s.is_floating).unwrap_or(false)
 }
 
+/// Return `true` if `window` declares a parent — an xdg-toplevel parent or an
+/// X11 `WM_TRANSIENT_FOR`.  Such windows are dialogs and are stacked above
+/// their parent in `arrange()`.
+#[must_use]
+pub(crate) fn window_is_transient(window: &Window) -> bool {
+    if window.toplevel().is_some_and(|t| t.parent().is_some()) {
+        return true;
+    }
+    #[cfg(feature = "xwayland")]
+    if window.x11_surface().is_some_and(|x| x.is_transient_for().is_some()) {
+        return true;
+    }
+    false
+}
+
 /// Return `true` if `window` is fullscreen.
 #[inline]
 #[must_use]

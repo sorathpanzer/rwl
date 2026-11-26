@@ -30,6 +30,22 @@ impl Rwl {
             .cloned()
     }
 
+    /// Move an X11 window in the space after a client configure.
+    ///
+    /// Override-redirect windows (menus, tooltips) are mapped/raised to the top.
+    /// Managed windows are only *relocated*: `map_element` would raise them,
+    /// and X11 clients (Qt apps such as calibre) send configure traffic on
+    /// every focus change, which pushed their own dialogs underneath them.
+    /// Managed windows not in the space (hidden tag) are left unmapped;
+    /// `arrange()` owns mapping and stacking for those.
+    fn place_x11_element(&mut self, w: &Window, loc: Point<i32, Logical>) {
+        if with_state(w, |s| s.is_override_redirect).unwrap_or(true) {
+            self.space.map_element(w.clone(), loc, false);
+        } else if self.space.element_geometry(w).is_some() {
+            self.space.relocate_element(w, loc);
+        }
+    }
+
     /// Locate the override-redirect [`Window`] whose surface tree is rooted at
     /// `wl`.  Cheap: the list is empty unless a menu/tooltip is currently open.
     pub(crate) fn x11_or_window_for_surface(
@@ -303,7 +319,7 @@ impl XwmHandler for Rwl {
         // which is why Steam's login window stayed in the corner instead of the
         // centre it configures itself to.
         if let Some(w) = managed {
-            self.space.map_element(w.clone(), geo.loc, false);
+            self.place_x11_element(&w, geo.loc);
             with_state_mut(&w, |s| s.saved_loc = Some(geo.loc));
             self.schedule_render();
         }
@@ -319,7 +335,7 @@ impl XwmHandler for Rwl {
         // Keep the space location in sync when an (override-redirect) window
         // moves itself — this is how menus/tooltips follow the pointer.
         if let Some(w) = self.window_for_x11(&window) {
-            self.space.map_element(w, geometry.loc, false);
+            self.place_x11_element(&w, geometry.loc);
             self.schedule_render();
         }
     }
