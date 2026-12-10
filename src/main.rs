@@ -164,6 +164,30 @@ fn run(startup_cmd: Option<String>) -> Result<()> {
         }
     }
 
+    // Embedded bar — starts in a background thread, connects back to the
+    // compositor's Wayland socket as a client.  Started *before* the XWayland
+    // wait below so it doesn't sit behind XWayland's (up to 1.5 s) boot: the
+    // pump there already services the bar's connection, so the bar is mapped
+    // by the time startup finishes.  Its DISPLAY for launched X11 apps is set
+    // later via `bar::set_display` once XWayland reports ready.
+    // Only runs when no external bar (`-s` startup command or `bar_cmd`) will
+    // take the IPC pipe.  A pipe is created so the compositor's IPC status
+    // lines reach the bar thread.
+    #[cfg(feature = "bar")]
+    {
+        let external_bar = startup_cmd.is_some()
+            || config::get().bar_cmd.as_ref().is_some_and(|argv| !argv.is_empty());
+        if !external_bar && state.ipc_out.is_none() {
+            match std::io::pipe() {
+                Ok((reader, writer)) => {
+                    state.ipc_out = Some(writer);
+                    features::bar::start(reader, config::get().bar.clone(), state.socket_name.clone(), Arc::clone(&state.bar_has_notification));
+                }
+                Err(e) => tracing::warn!("[bar] failed to create IPC pipe: {e}"),
+            }
+        }
+    }
+
     // Start XWayland so X11 apps (Steam, Proton games, legacy tools) can connect.
     // Readiness arrives asynchronously once the event loop runs (below); the X11
     // window manager attaches then and `configure_child` starts exporting DISPLAY
@@ -264,27 +288,6 @@ fn run(startup_cmd: Option<String>) -> Result<()> {
         #[cfg(feature = "startup-cmds")]
         for cmd in &startup_cmds {
             state.spawn(cmd);
-        }
-    }
-
-    // Embedded bar — starts in a background thread, connects back to the
-    // compositor's Wayland socket as a client.  Only active when WAYLAND_DISPLAY
-    // is already set (done above) and no external bar_cmd was launched.
-    // A pipe is created so the compositor's IPC status lines reach the bar thread.
-    #[cfg(feature = "bar")]
-    if state.ipc_out.is_none() {
-        match std::io::pipe() {
-            Ok((reader, writer)) => {
-                state.ipc_out = Some(writer);
-                // Pass XWayland's DISPLAY so prompt/block-click launches of X11
-                // apps (e.g. Steam) inherit it; None when XWayland is off/not ready.
-                #[cfg(feature = "xwayland")]
-                let xdisplay = state.xdisplay.map(|n| format!(":{n}"));
-                #[cfg(not(feature = "xwayland"))]
-                let xdisplay: Option<String> = None;
-                features::bar::start(reader, config::get().bar.clone(), state.socket_name.clone(), Arc::clone(&state.bar_has_notification), xdisplay);
-            }
-            Err(e) => tracing::warn!("[bar] failed to create IPC pipe: {e}"),
         }
     }
 

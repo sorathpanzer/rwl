@@ -2047,16 +2047,23 @@ pub(crate) fn send_bar_command(cmd: &str) {
 /// read end of the IPC pipe; the compositor writes status lines to the write
 /// end via `state.ipc_out`.
 /// `XWayland` `DISPLAY` (e.g. ":1") exported to bar-launched X11 clients, or `None`
-/// when `XWayland` is disabled or wasn't ready when the bar started.  Set once from
-/// [`start`]; the bar runs on a single thread so a plain `OnceLock` suffices.
-static BAR_DISPLAY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+/// when `XWayland` is disabled or not (yet) ready.  The bar starts before
+/// `XWayland` finishes booting, so the compositor updates this via
+/// [`set_display`] when `XWayland` becomes ready or exits.
+static BAR_DISPLAY: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Update the `DISPLAY` exported to bar-launched children (`None` = strip it).
+pub(crate) fn set_display(display: Option<String>) {
+    *BAR_DISPLAY.write().unwrap_or_else(std::sync::PoisonError::into_inner) = display;
+}
 
 /// Point a bar-spawned child at `XWayland` so X11 apps (Steam, etc.) launched from
 /// the prompt or a block click find a display; otherwise strip any inherited
 /// `DISPLAY`.  The embedded bar is a thread sharing the compositor's environment,
 /// which has no `DISPLAY`, so this must be applied explicitly.
 fn apply_display_env(command: &mut std::process::Command) {
-    match BAR_DISPLAY.get().and_then(Option::as_ref) {
+    let display = BAR_DISPLAY.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    match display {
         Some(disp) => {
             command.env("DISPLAY", disp);
         }
@@ -2066,8 +2073,7 @@ fn apply_display_env(command: &mut std::process::Command) {
     }
 }
 
-pub(crate) fn start(reader: PipeReader, settings: BarSettings, wayland_socket: String, notification_flag: Arc<AtomicBool>, xdisplay: Option<String>) {
-    let _unused = BAR_DISPLAY.set(xdisplay);
+pub(crate) fn start(reader: PipeReader, settings: BarSettings, wayland_socket: String, notification_flag: Arc<AtomicBool>) {
     let ipc_fd: OwnedFd = reader.into();
     if let Err(e) = thread::Builder::new().name("bar".into()).spawn(move || run_bar(ipc_fd, settings, wayland_socket, &notification_flag)) {
         tracing::warn!("[bar] failed to spawn bar thread: {e}");

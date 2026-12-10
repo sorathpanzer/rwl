@@ -113,6 +113,7 @@ rules = {
 
 | Key | Type | Default | Feature |
 |-----|------|---------|---------|
+| `enable` | bool | `true` | Master switch; `false` disables every effect below regardless of their values. | — |
 | `fade_in_ms` | int | `0` | Window fade-in duration (0 = off). | `fade` |
 | `fade_out_ms` | int | `0` | Window fade-out duration (0 = off). | `fade` |
 | `tag_transition` | bool | `true` | Slide animation on tag switch. | `tag-transition` |

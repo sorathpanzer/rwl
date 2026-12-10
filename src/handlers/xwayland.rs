@@ -385,6 +385,8 @@ impl XwmHandler for Rwl {
     fn disconnected(&mut self, _xwm: XwmId) {
         self.xwm = None;
         self.xdisplay = None;
+        #[cfg(feature = "bar")]
+        crate::features::bar::set_display(None);
 
         // XWayland exited: every X11 window is now backed by a dead surface that
         // can no longer be configured or closed via X.  Tear them all down so no

@@ -685,6 +685,8 @@ impl Rwl {
                         // process rwl spawns (startup cmds, terminals, Steam, games)
                         // without mutating the compositor's own environment.
                         state.xdisplay = Some(display_number);
+                        #[cfg(feature = "bar")]
+                        crate::features::bar::set_display(Some(format!(":{display_number}")));
                         tracing::info!("XWayland ready on DISPLAY=:{display_number}");
                     }
                     Err(e) => tracing::error!("failed to start X11 window manager: {e}"),

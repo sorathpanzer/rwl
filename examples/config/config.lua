@@ -69,6 +69,7 @@ wallpaper = {
 }
 
 effects = {
+    enable = true,              -- master switch: false disables ALL effects below
     fade_out_ms = 100,
     fade_in_ms = 0,
     tag_transition    = true,   -- enable/disable (default: true)
