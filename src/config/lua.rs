@@ -195,7 +195,7 @@ impl Config {
         // `effects.enable = false` is a master switch: forces every effect off
         // regardless of the individual keys (and of their defaults).
         #[allow(unused_variables)]
-        let fx_on = ef.map_or(true, |t| lua_bool(t, "enable", true));
+        let fx_on = ef.is_none_or(|t| lua_bool(t, "enable", true));
         let kbd: Option<mlua::Table> = g.get::<mlua::Table>("keyboard").ok();
         let k = kbd.as_ref();
         let tpd: Option<mlua::Table> = g.get::<mlua::Table>("touchpad").ok();
@@ -230,15 +230,15 @@ impl Config {
             #[cfg(feature = "wallpaper")]
             wallpaper_mode: wp.map_or(defaults.wallpaper_mode, |t| lua_wallpaper_mode(t, defaults.wallpaper_mode)),
             #[cfg(feature = "fade")]
-            fade_in_ms:    if !fx_on { 0 } else { ef.map_or(defaults.fade_in_ms,    |t| lua_u32(t,   "fade_in_ms",    defaults.fade_in_ms)) },
+            fade_in_ms:    if fx_on { ef.map_or(defaults.fade_in_ms,    |t| lua_u32(t,   "fade_in_ms",    defaults.fade_in_ms)) } else { 0 },
             #[cfg(feature = "fade")]
-            fade_out_ms:   if !fx_on { 0 } else { ef.map_or(defaults.fade_out_ms,   |t| lua_u32(t,   "fade_out_ms",   defaults.fade_out_ms)) },
+            fade_out_ms:   if fx_on { ef.map_or(defaults.fade_out_ms,   |t| lua_u32(t,   "fade_out_ms",   defaults.fade_out_ms)) } else { 0 },
             #[cfg(feature = "tag-transition")]
             tag_transition:    fx_on && ef.map_or(defaults.tag_transition,    |t| lua_bool(t, "tag_transition",    defaults.tag_transition)),
             #[cfg(feature = "tag-transition")]
             tag_transition_ms: ef.map_or(defaults.tag_transition_ms, |t| lua_u32( t, "tag_transition_ms", defaults.tag_transition_ms)),
             #[cfg(feature = "startup-zoom")]
-            startup_zoom_ms:     if !fx_on { 0 } else { ef.map_or(defaults.startup_zoom_ms,     |t| lua_u32(t, "startup_zoom_ms",     defaults.startup_zoom_ms)) },
+            startup_zoom_ms:     if fx_on { ef.map_or(defaults.startup_zoom_ms,     |t| lua_u32(t, "startup_zoom_ms",     defaults.startup_zoom_ms)) } else { 0 },
             #[cfg(feature = "startup-zoom")]
             startup_zoom_amount: ef.map_or(defaults.startup_zoom_amount, |t| lua_f64(t, "startup_zoom_amount", defaults.startup_zoom_amount)),
             #[cfg(feature = "startup-zoom")]

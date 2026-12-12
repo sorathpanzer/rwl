@@ -230,6 +230,21 @@ pub(crate) fn lock(state: &mut Rwl) {
         return;
     }
 
+    // Linux: refuse to lock if libpam could not load one of the stack's modules.
+    // A failed module load is silent and fails *closed*: e.g. after a system
+    // upgrade, an rwl built against an older glibc cannot dlopen the new
+    // `pam_unix.so`, so every password is rejected instantly and the session is
+    // trapped behind the lock.
+    #[cfg(target_os = "linux")]
+    if let Err(reason) = check_pam_modules() {
+        tracing::warn!("[lock] refusing to lock: {reason}");
+        #[cfg(feature = "bar")]
+        crate::features::shell::bar::send_bar_command(&format!(
+            "all title 5 #ff3333 Lock disabled: {reason} (rebuild rwl)"
+        ));
+        return;
+    }
+
     let (tx, channel): (Sender<bool>, Channel<bool>) = channel();
     let Ok(auth_source) = state.loop_handle.insert_source(channel, |event, (), state| {
         if let ChannelEvent::Msg(ok) = event {
@@ -283,7 +298,22 @@ pub(crate) fn feed_key(state: &mut Rwl, keysym: u32, ch: Option<char>) {
         return;
     };
     match keysym {
-        xkb::KEY_Return | xkb::KEY_KP_Enter => lock.submit(),
+        xkb::KEY_Return | xkb::KEY_KP_Enter => {
+            // Diagnostics for "correct password rejected" reports: record the
+            // modifier/lock state and typed length (never the content) so a stuck
+            // modifier or dropped keys (e.g. after a suspend) shows up in the log.
+            if lock.phase != Phase::Authenticating && !lock.password.is_empty() {
+                let mods = state.keyboard.as_ref().map(smithay::input::keyboard::KeyboardHandle::modifier_state);
+                if let Some(m) = mods {
+                    tracing::info!(
+                        "[lock] submitting {} chars (shift={} ctrl={} alt={} logo={} caps={} num={} pressed_keys={})",
+                        lock.password.chars().count(), m.shift, m.ctrl, m.alt, m.logo, m.caps_lock, m.num_lock,
+                        state.keyboard.as_ref().map_or(0, |kb| kb.pressed_keys().len()),
+                    );
+                }
+            }
+            lock.submit();
+        }
         xkb::KEY_Escape => lock.clear(),
         xkb::KEY_BackSpace => lock.backspace(),
         _ => {
@@ -466,13 +496,73 @@ fn pam_authenticate(user: &str, password: &str) -> bool {
     match pam::Authenticator::with_password(PAM_SERVICE) {
         Ok(mut auth) => {
             auth.get_handler().set_credentials(user, password);
-            auth.authenticate().is_ok()
+            match auth.authenticate() {
+                Ok(()) => true,
+                Err(e) => {
+                    tracing::warn!("[lock] PAM rejected unlock for {user:?} (service {PAM_SERVICE:?}): {e}");
+                    false
+                }
+            }
         }
         Err(e) => {
             tracing::warn!("[lock] PAM init failed for service {PAM_SERVICE:?}: {e}");
             false
         }
     }
+}
+
+/// Try to load every absolute-path module in the `auth`/`account` stack of
+/// `/etc/pam.d/<PAM_SERVICE>` (the phases `pam_authenticate` + `pam_acct_mgmt`
+/// run), exactly as libpam would inside this process. Bare module names
+/// (resolved by libpam's own search path) and optional `-` lines are skipped,
+/// as are `include`/`substack` lines. A missing service file is not reported
+/// here: libpam falls back to `other`, and the failure then shows up as a
+/// rejected unlock with a logged PAM error.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn check_pam_modules() -> Result<(), String> {
+    let Ok(text) = std::fs::read_to_string(format!("/etc/pam.d/{PAM_SERVICE}")) else {
+        return Ok(());
+    };
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or_default();
+        let mut tokens = line.split_whitespace();
+        let Some(kind) = tokens.next() else { continue };
+        if !matches!(kind, "auth" | "account") {
+            continue;
+        }
+        let Some(control) = tokens.next() else { continue };
+        if matches!(control, "include" | "substack") {
+            continue;
+        }
+        // Bracketed controls (`[success=1 default=ignore]`) may contain spaces.
+        if control.starts_with('[') && !control.ends_with(']') {
+            for t in tokens.by_ref() {
+                if t.ends_with(']') { break; }
+            }
+        }
+        let Some(module) = tokens.next() else { continue };
+        if !module.starts_with('/') {
+            continue;
+        }
+        let Ok(path) = std::ffi::CString::new(module) else { continue };
+        // SAFETY: `path` is a valid NUL-terminated string; the handle is closed
+        // right away. libpam loads these very modules into this process anyway.
+        let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        if handle.is_null() {
+            // SAFETY: dlerror returns a thread-local C string or null.
+            let err = unsafe {
+                let e = libc::dlerror();
+                if e.is_null() { String::new() } else { std::ffi::CStr::from_ptr(e).to_string_lossy().into_owned() }
+            };
+            tracing::warn!("[lock] cannot load PAM module {module}: {err}");
+            let name = module.rsplit('/').next().unwrap_or(module);
+            return Err(format!("cannot load {name}"));
+        }
+        // SAFETY: `handle` came from a successful dlopen above.
+        unsafe { libc::dlclose(handle) };
+    }
+    Ok(())
 }
 
 /// Build `doas -n <this rwl> __chkpwd` with a scrubbed environment. `-n` makes
